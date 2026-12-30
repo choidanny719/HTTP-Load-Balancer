@@ -4,12 +4,9 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
-	"log"
 	"net"
 	"net/http"
-	"net/http/httputil"
 	"strconv"
 	"time"
 )
@@ -116,48 +113,7 @@ func (b *Balancer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	backendName = reservation.backend.url.String()
-	result := healthy
-	defer func() {
-		panicValue := recover()
-		if clientContext.Err() != nil {
-			result = canceled
-		} else if panicValue != nil || ctx.Err() != nil {
-			result = failed
-		}
-		b.pool.finish(reservation, result, time.Now())
-		if result == failed {
-			b.metrics.failures.WithLabelValues(backendName).Inc()
-		}
-		if panicValue != nil {
-			panic(panicValue)
-		}
-	}()
-	proxy := httputil.ReverseProxy{
-		Rewrite: func(req *httputil.ProxyRequest) {
-			req.SetURL(reservation.backend.url)
-			req.SetXForwarded()
-		},
-		Transport: b.transport,
-		ErrorLog:  log.New(io.Discard, "", 0),
-		ModifyResponse: func(response *http.Response) error {
-			if response.StatusCode >= 500 {
-				result = failed
-			}
-			return nil
-		},
-		ErrorHandler: func(w http.ResponseWriter, req *http.Request, err error) {
-			result = failed
-			if clientContext.Err() != nil {
-				return
-			}
-			if errors.Is(err, context.DeadlineExceeded) || ctx.Err() == context.DeadlineExceeded {
-				writeError(w, http.StatusGatewayTimeout, "backend timed out")
-				return
-			}
-			writeError(w, http.StatusBadGateway, "backend unavailable")
-		},
-	}
-	proxy.ServeHTTP(w, r)
+	b.forward(w, r, reservation, clientContext)
 }
 
 func writeError(w http.ResponseWriter, status int, message string) {
